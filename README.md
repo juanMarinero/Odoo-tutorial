@@ -1211,6 +1211,314 @@ ExecStart=/opt/odoo/venv-%i/bin/python3 /opt/odoo/%i/odoo-bin -c /etc/odoo/%i.co
 Then `systemctl enable --now odoo@20.0` and `odoo@19.0` run independently.
 
 
+### Uninstall
+
+Uninstalling a source install is more delicate than installing it.
+The steps below **permanently delete** the database, the filestore (attachments), the configuration, and the application code.
+**Back up your data before deleting anything.**
+
+> ⚠️ **Back up first, then uninstall.** A complete Odoo backup must include **both the PostgreSQL database** and the **filestore** (attachments, images, report templates, and other binary files). A database-only backup loses all attachments on restore.
+>
+> Stop the Odoo service before backing up; backing up a running instance can produce inconsistent data.
+>
+> ```bash
+> # 1. Stop the service
+> sudo systemctl stop odoo
+>
+> # 2. Back up the database (replace with your database name)
+> sudo -u postgres pg_dump -Fc odoo20_database > ~/odoo20_database.dump
+>
+> # 3. Back up the filestore (note: data_dir is /var/lib/odoo)
+> sudo tar -czf ~/odoo-filestore.tar.gz -C /var/lib/odoo .local/share/Odoo/filestore/odoo20_database/
+> ```
+>
+> If you only want to **remove the Odoo software but keep the data** (for example, to reinstall the same version), you can skip the database deletion steps below and only perform **Steps 1–2** plus the code/config cleanup in **Step 4**, keeping `/var/lib/odoo` and the PostgreSQL database.
+
+
+#### If you only need to remove the software and keep the data
+
+Sometimes the goal is not "wipe everything" but to remove the current installation and prepare for a clean redeploy with a fresh code tree while **keeping business data**. In that case:
+
+1. Stop and disable the service (Step 1).
+2. **Do not** delete the PostgreSQL database or role.
+3. **Do not** delete `/var/lib/odoo`.
+4. Delete `/opt/odoo` (code and venv) and `/etc/odoo` (config), or delete only the code tree `/opt/odoo/odoo` and `/opt/odoo/venv`, keeping the config for reuse.
+5. Delete `/etc/systemd/system/odoo.service` and run `daemon-reload`.
+6. You may keep the `odoo` system user if you are sure the new deployment will recreate it; otherwise delete it per Step 5.
+
+The database and attachments remain, and after reinstalling and configuring `odoo.conf`, Odoo can reconnect to the existing data.
+
+
+#### Full uninstall (remove all components and data)
+
+The following steps remove every component related to the source install. **Run them section by section; do not paste the entire block at once.**
+
+
+##### Step 1 — Stop and disable the service
+
+Make sure the Odoo process is fully stopped before deleting files.
+
+```bash
+sudo systemctl stop odoo
+sudo systemctl disable odoo
+```
+
+Confirm the service has stopped:
+
+```bash
+systemctl status odoo --no-pager
+# ○ odoo.service - Odoo 20 (Source)
+#      Loaded: loaded (/etc/systemd/system/odoo.service; disabled; preset: enabled)
+#      Active: inactive (dead)
+```
+
+You should see `inactive (dead)`.
+
+
+##### Step 2 — Remove the systemd unit
+
+Delete the custom `odoo.service` file and reload systemd so Odoo is not started automatically on the next boot.
+
+```bash
+sudo rm /etc/systemd/system/odoo.service
+sudo systemctl daemon-reload
+sudo systemctl reset-failed odoo 2>/dev/null || true
+```
+
+Confirm the unit is gone:
+
+```bash
+systemctl status odoo --no-pager
+```
+
+It should report `Unit odoo.service could not be found.`
+
+
+##### Step 3 — Drop the PostgreSQL database and role
+
+This step permanently deletes Odoo business data. If you have not backed up yet, go back to the backup step at the top of this section.
+
+First list all databases to confirm the name to delete:
+
+```bash
+sudo -u postgres psql -lqt | cut -d \| -f 1 | grep -w odoo20_database
+```
+
+Then drop the database (**replace with your actual database name**):
+
+```bash
+sudo -u postgres dropdb odoo20_database
+```
+
+If `dropdb` reports active connections, you can terminate them first or use `--force` (PostgreSQL 13+):
+
+```bash
+sudo -u postgres dropdb --force odoo20_database
+```
+
+After dropping the database, drop the `odoo` role. If the role still owns other databases or objects, `dropuser` will fail. First check what the role owns:
+
+```bash
+sudo -u postgres psql -c "\l" | grep -i odoo
+sudo -u postgres psql -c "SELECT datname FROM pg_database WHERE datdba = (SELECT oid FROM pg_roles WHERE rolname='odoo');"
+
+sudo -u postgres psql -c "\du odoo"
+#      List of roles
+#  Role name | Attributes 
+# -----------+------------
+#  odoo      | Create DB
+```
+
+If other databases belong to `odoo`, drop them too or transfer ownership. Once there are no dependencies, drop the role:
+
+```bash
+sudo -u postgres dropuser odoo
+```
+
+If it still errors, you can use `DROP OWNED BY` to clean up objects owned by the role (**only when you are certain none of them need to be kept**):
+
+```bash
+sudo -u postgres psql -c "DROP OWNED BY odoo CASCADE;"
+sudo -u postgres dropuser odoo
+```
+
+Verify:
+
+```bash
+# `odoo` no longer appears:
+sudo -u postgres psql -c "\du odoo"
+#      List of roles
+#  Role name | Attributes 
+# -----------+------------
+```
+
+
+
+##### Step 4 — Delete application files, virtualenv, and configuration
+
+The files and directories involved in a source install are:
+
+| Path | Contents |
+|---|---|
+| `/opt/odoo/odoo` | Git checkout (Odoo source) |
+| `/opt/odoo/venv` | Python virtualenv |
+| `/etc/odoo` | Configuration directory (contains `admin_passwd`) |
+| `/var/log/odoo` | Logs |
+| `/var/lib/odoo` | Filestore and runtime data |
+
+Delete the code and virtualenv:
+
+```bash
+sudo rm -rf /opt/odoo/odoo
+sudo rm -rf /opt/odoo/venv
+```
+
+If there is nothing else to keep under `/opt/odoo`, you can delete the entire install root:
+
+```bash
+sudo ls -la /opt/odoo
+# Shows files usefull for next Odoo from source install, like
+# -rw-rw-r--  1 odoo odoo   517 Nov  7 14:42 .zshrc
+
+# thus, skip
+# sudo rm -rf /opt/odoo
+```
+
+> If, following the guide's nested layout, you also placed `enterprise` or other versions (e.g. `/opt/odoo/19.0`), **delete only the version you are uninstalling**; do not accidentally remove sibling directories still in use.
+
+Delete configuration and logs:
+
+```bash
+sudo rm -rf /etc/odoo
+sudo rm -rf /var/log/odoo
+```
+
+**About `/var/lib/odoo`:** this directory contains the filestore (attachments, images, etc.) and is part of your business data. If you **have completed a backup** and are certain you no longer need to restore this instance, you can delete it:
+
+```bash
+sudo rm -rf /var/lib/odoo
+```
+
+If you **are only removing the software and plan to remount the existing data later**, or want to keep the filestore for a while as extra insurance, **do not run the command above**. Rename it instead to keep it:
+
+```bash
+sudo mv /var/lib/odoo /var/lib/odoo.removed-$(date +%F)
+```
+
+Delete it manually later once you are sure.
+
+If you also cloned an Enterprise code tree during installation, remove it as well (use your actual path):
+
+```bash
+sudo rm -rf /opt/odoo/enterprise
+```
+
+
+##### Step 5 — Delete the `odoo` system user and group
+
+The guide creates a system user. Remove it with `deluser --system`, and **do not** add `--remove-home` unless you are certain `/opt/odoo` no longer exists and has no other purpose. Because `/opt/odoo` is a custom install root, the behavior of `--remove-home` depends on how the user's home was set up and may have unintended effects. A safer approach is to confirm `/opt/odoo` is empty or deleted first, then delete the user.
+
+Check whether the user exists:
+
+```bash
+id odoo
+```
+
+If the system reports that the user still owns files, find and handle them first:
+
+```bash
+sudo find / -user odoo -not -path "/proc/*" 2>/dev/null
+```
+
+Once you have confirmed there are no leftover files that need to be kept, delete the user. **Do not** use `userdel -r odoo` unless you fully understand which home directory it will delete; for a system user the home may point to `/opt/odoo` or `/nonexistent`, and the behavior is less predictable than `deluser`.
+
+We decided to keep some files under `/opt/odoo/`, therefore we skip next.
+
+Delete the user and group:
+
+```bash
+# sudo deluser odoo
+# sudo delgroup odoo 2>/dev/null || true
+```
+
+Verify:
+
+```bash
+id odoo 2>&1
+```
+
+It should report `no such user`.
+
+
+##### Step 6 — Optional: clean up dependency packages
+
+A source install pulls in many `-dev` packages and runtime libraries (`libldap2-dev`, `libpq-dev`, `build-essential`, `wkhtmltopdf`, etc.).
+These packages are usually **system-level** and may be used by other software.
+**It is not recommended** to remove them automatically when uninstalling Odoo, as that may break other services on the system.
+
+If you are certain this server is **dedicated to Odoo only** and you plan to reinstall the OS or decommission it, you can review and clean them up manually.
+This is not a required step for uninstalling Odoo; skipping it is safe.
+
+
+##### Verify the uninstall is complete
+
+Run the following checks to confirm the source-install components are largely gone:
+
+```bash
+# Service does not exist
+systemctl status odoo --no-pager 2>&1 | head -1
+
+# Nothing is listening on port 8069
+ss -tlnp | grep 8069 || echo "port 8069 free"
+
+# odoo user does not exist (not in our case since we kep /opt/odoo)
+id odoo 2>&1
+
+# Database and role do not exist
+sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='odoo20_database';"  # should output nothing
+sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='odoo';"              # should output nothing
+
+# Key directories are deleted (check according to what you chose to keep/delete)
+ls -ld /opt/odoo /etc/odoo /var/log/odoo 2>&1
+```
+
+If `/var/lib/odoo` is intentionally kept, it is normal for it to appear in the output.
+Confirm that the PostgreSQL service itself is still running normally (unless you also intend to uninstall PostgreSQL):
+
+```bash
+sudo systemctl status postgresql --no-pager
+```
+
+
+### Uninstalling in a multi-version setup
+
+If you deployed multiple versions side by side (e.g. `19.0` and `20.0`) per the "Running Multiple Versions Side-by-Side" section,
+**do not** perform the global deletions above.
+Remove only the components belonging to the target version:
+
+```text
+/opt/odoo/20.0/          # delete only this version's code tree
+/opt/odoo/venv-20.0/     # delete only this version's venv
+/etc/odoo/20.0.conf      # delete only this version's config
+odoo@20.0.service        # stop and remove this instance's template instance
+```
+
+The corresponding database and role also need to be handled individually.
+If both versions share the same `odoo` PostgreSQL role, **do not delete the role**;
+drop only the database belonging to the version being uninstalled.
+If `/var/lib/odoo` is shared by multiple instances (isolated via different `data_dir` values),
+it should not be deleted wholesale when uninstalling a single version.
+
+Stop and disable the target instance:
+
+```bash
+sudo systemctl stop odoo@20.0
+sudo systemctl disable odoo@20.0
+```
+
+Then delete that instance's code, venv, and config. Delete the template unit `/etc/systemd/system/odoo@.service` only when **all** instances no longer need it.
+
+
 ---
 ## master/nightly via APT
 
