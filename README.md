@@ -3188,14 +3188,37 @@ Uninstall:
 ```sh
 cd ~/docker/odoo-compose
 sudo docker compose down        # stops and removes containers + network; volumes are kept
+# [+] down 3/3
+#  ✔ Container odoo-compose-odoo-1 Removed  1.0s
+#  ✔ Container odoo-compose-db-1   Removed  0.1s
+#  ✔ Network odoo-compose_default  Removed  0.1s
+sudo docker compose ps # verify
+# NAME      IMAGE     COMMAND   SERVICE   CREATED   STATUS    PORTS
+sudo docker images # still shows them
 
-# ⚠️ DANGER: also removes the volumes (does not apply to external: true volumes)
-# sudo docker compose down -v
+# ⚠️ DANGER: also removes the volumes (does not apply to `external: true` volumes) and images
+docker compose down -v --rmi all
+# [+] down 2/2
+#  ✔ Image postgres:16 Removed 5.2s
+#  ✔ Image odoo:20.0   Removed 4.9s
+sudo docker images # true removed
 
-# Optional new installation
+# ⚠️ DANGER: remove external volumes 
+sudo docker volume rm odoo-docker-db-data odoo-docker-web-data
+sudo docker volume ls | grep odoo
+
+# Verify nothing left
+sudo docker system df -v | grep -E 'odoo|postgress'
+sudo docker system df -v
+```
+
+Optional new installation:
+
+```sh
 $EDITOR compose.yaml            # edit
 sudo docker compose up -d       # now attaches to the old volumes
 ```
+
 
 Restart:
 
